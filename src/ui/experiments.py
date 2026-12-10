@@ -174,16 +174,30 @@ class ExperimentOverlay(QFrame):
         self.show()
         self.raise_()
 
+    @staticmethod
+    def _parse_m_param(pt: BenchmarkPoint) -> Optional[int]:
+        label = pt.get("density_label") or ""
+        if label.startswith("M="):
+            try:
+                return int(label[2:])
+            except ValueError:
+                return None
+        return None
+
     def _populate_table(self, points: list[BenchmarkPoint]) -> None:
         algos: list[str] = []
-        by_key: dict[tuple[int, int, str], dict[str, BenchmarkPoint]] = {}
+        has_iterations = any(pt.get("iterations") is not None for pt in points)
+        has_m = all(self._parse_m_param(pt) is not None for pt in points) and bool(points)
+
+        by_key: dict[tuple[int, int, int, str], dict[str, BenchmarkPoint]] = {}
         for pt in points:
             if pt["algorithm"] not in algos:
                 algos.append(pt["algorithm"])
-            key = (pt["num_vertices"], pt["num_edges"], pt.get("density_label") or "")
+            m_val = self._parse_m_param(pt) or 0
+            key = (m_val, pt["num_vertices"], pt["num_edges"], pt.get("density_label") or "")
             by_key.setdefault(key, {})[pt["algorithm"]] = pt
 
-        headers = ["V", "E", "Плотность", *algos]
+        headers = ["V", "E", "Параметр" if has_m else "Плотность", *algos]
         if len(algos) == 2:
             headers.append("Разница")
         self._table.setColumnCount(len(headers))
@@ -192,7 +206,7 @@ class ExperimentOverlay(QFrame):
         rows = sorted(by_key.keys())
         self._table.setRowCount(len(rows))
         for r_idx, key in enumerate(rows):
-            v, e, density = key
+            _m, v, e, density = key
             row_map = by_key[key]
             cells = [str(v), str(e), density or "—"]
             times: list[float] = []
@@ -200,7 +214,10 @@ class ExperimentOverlay(QFrame):
                 pt = row_map.get(algo)
                 if pt is not None:
                     times.append(pt["elapsed_ms"])
-                    cells.append(f"{pt['elapsed_ms']:.4f} мс")
+                    if has_iterations and pt.get("iterations") is not None:
+                        cells.append(f"{pt['iterations']} ит. ({pt['elapsed_ms']:.2f} мс)")
+                    else:
+                        cells.append(f"{pt['elapsed_ms']:.4f} мс")
                 else:
                     cells.append("—")
             if len(algos) == 2:
@@ -229,6 +246,9 @@ class ExperimentOverlay(QFrame):
         legend.setLabelColor(QColor("#cbd5e1"))
         legend.setFont(QFont("Sans Serif", 8))
 
+        use_m_axis = all(self._parse_m_param(pt) is not None for pt in points) and bool(points)
+        use_iters_y = use_m_axis and all(pt.get("iterations") is not None for pt in points)
+
         densities_per_algo: dict[str, set[str]] = {}
         for pt in points:
             densities_per_algo.setdefault(pt["algorithm"], set()).add(pt.get("density_label") or "")
@@ -237,7 +257,7 @@ class ExperimentOverlay(QFrame):
         for pt in points:
             algo = pt["algorithm"]
             dens = pt.get("density_label") or ""
-            key = f"{algo} ({dens})" if len(densities_per_algo[algo]) > 1 and dens else algo
+            key = f"{algo} ({dens})" if (not use_m_axis and len(densities_per_algo[algo]) > 1 and dens) else algo
             grouped.setdefault(key, []).append(pt)
 
         palette = [
@@ -249,27 +269,37 @@ class ExperimentOverlay(QFrame):
             QColor("#fb7185"),
         ]
         max_x = 10.0
-        max_y = 0.1
+        max_y = 1.0
+
+        def _x_val(pt: BenchmarkPoint) -> float:
+            if use_m_axis:
+                return float(self._parse_m_param(pt) or 0)
+            return float(pt["num_vertices"])
+
+        def _y_val(pt: BenchmarkPoint) -> float:
+            if use_iters_y:
+                return float(pt.get("iterations") or 0)
+            return float(pt["elapsed_ms"])
 
         for idx, (series_name, algo_points) in enumerate(grouped.items()):
             series = QLineSeries()
             series.setName(series_name)
             color = palette[idx % len(palette)]
             pen = QPen(color, 2.2)
-            if "naive" in series_name.lower() or "matrix" in series_name.lower():
+            if "naive" in series_name.lower() or "matrix" in series_name.lower() or "bad_dfs" in series_name.lower():
                 pen.setStyle(Qt.PenStyle.DashLine)
             series.setPen(pen)
             series.setPointsVisible(True)
-            for pt in sorted(algo_points, key=lambda p: p["num_vertices"]):
-                x = float(pt["num_vertices"])
-                y = float(pt["elapsed_ms"])
+            for pt in sorted(algo_points, key=_x_val):
+                x = _x_val(pt)
+                y = _y_val(pt)
                 series.append(x, y)
                 max_x = max(max_x, x)
                 max_y = max(max_y, y)
             chart.addSeries(series)
 
         axis_x = QValueAxis()
-        axis_x.setTitleText("Количество вершин V")
+        axis_x.setTitleText("Параметр пропускной способности M" if use_m_axis else "Количество вершин V")
         axis_x.setTitleBrush(QBrush(QColor("#94a3b8")))
         axis_x.setLabelsColor(QColor("#cbd5e1"))
         axis_x.setGridLineColor(QColor(51, 65, 85, 110))
@@ -277,11 +307,13 @@ class ExperimentOverlay(QFrame):
         axis_x.setLabelFormat("%d")
 
         axis_y = QValueAxis()
-        axis_y.setTitleText("Время (мс)")
+        axis_y.setTitleText("Число итераций" if use_iters_y else "Время (мс)")
         axis_y.setTitleBrush(QBrush(QColor("#94a3b8")))
         axis_y.setLabelsColor(QColor("#cbd5e1"))
         axis_y.setGridLineColor(QColor(51, 65, 85, 110))
         axis_y.setRange(0.0, max_y * 1.15)
+        if use_iters_y:
+            axis_y.setLabelFormat("%d")
 
         chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
         chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)

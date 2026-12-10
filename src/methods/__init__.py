@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from src.core.problem import ExperimentResult, TaskType
-from src.methods.kirichenko import Task4Scene, run_benchmark_stub as run_bench_4
+from src.methods.kirichenko import Task4Scene, run_benchmark as run_bench_4
 from src.methods.lebedev import Task1Scene, run_benchmark as run_bench_1
 from src.methods.mimohod import Task2Scene, run_benchmark_stub as run_bench_2
 from src.methods.sarana import Task3Scene, run_benchmark as run_bench_3
