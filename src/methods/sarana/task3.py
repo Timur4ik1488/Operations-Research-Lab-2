@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import heapq
 import math
 import random
@@ -878,10 +879,38 @@ class Task3Scene(SpaceScene):
         self.target = target
         self._sublabels = None
         n = graph["num_vertices"]
-        positions: dict[int, tuple[float, float]] = {}
+        adj = build_adj_from_graph(graph)
+        levels = [-1] * n
+        levels[source] = 0
+        q: deque[int] = deque([source])
+        while q:
+            u = q.popleft()
+            for v, _ in adj[u]:
+                if levels[v] == -1:
+                    levels[v] = levels[u] + 1
+                    q.append(v)
+        max_lvl = max((lvl for lvl in levels if lvl >= 0), default=0)
         for i in range(n):
-            ang = -math.pi * 0.5 + (math.tau * i) / max(1, n)
-            positions[i] = (math.cos(ang) * 310.0, math.sin(ang) * 200.0)
+            if levels[i] == -1:
+                levels[i] = max_lvl + 1
+
+        by_lvl: dict[int, list[int]] = {}
+        for i, lvl in enumerate(levels):
+            by_lvl.setdefault(lvl, []).append(i)
+        num_lvls = max(by_lvl.keys(), default=0) + 1
+        x_span = min(760.0, max(360.0, (num_lvls - 1) * 165.0))
+        positions: dict[int, tuple[float, float]] = {}
+        for lvl, verts in by_lvl.items():
+            x = 0.0 if num_lvls == 1 else -x_span * 0.5 + (lvl / (num_lvls - 1)) * x_span
+            cnt = len(verts)
+            if cnt == 1:
+                y = 0.0 if lvl in (0, num_lvls - 1) else (48.0 if lvl % 2 == 0 else -48.0)
+                positions[verts[0]] = (x, y)
+            else:
+                y_span = min(430.0, max(165.0, (cnt - 1) * 115.0))
+                for idx, v in enumerate(verts):
+                    y = -y_span * 0.5 + (idx / (cnt - 1)) * y_span
+                    positions[v] = (x, y)
         self._rebuild_scene(positions)
 
     def set_endpoints(self, source: int, target: int) -> None:
@@ -947,6 +976,7 @@ class Task3Scene(SpaceScene):
             item = self.add_edge(u, v, directed=directed, weight=w, style_kind="corridor")
             self._edge_map[self._edge_key(u, v)] = item
 
+        self.auto_curve_edges()
         self._ship = SpaceshipItem()
         self.addItem(self._ship)
         self.rerun_current()

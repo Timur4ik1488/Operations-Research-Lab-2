@@ -894,32 +894,80 @@ class Task1Scene(SpaceScene):
                 6: (330.0, 15.0),
             }
 
-        # Послойная раскладка по длине пути в DAG или круговая при наличии цикла
+        # Послойная раскладка с минимизацией пересечений (бароцентрическая сортировка)
         order = self.last_result.get("kahn_order")
         if self.last_result["is_dag"] and order:
             levels = [0] * n
             incoming: list[list[int]] = [[] for _ in range(n)]
+            outgoing: list[list[int]] = [[] for _ in range(n)]
             for edge in graph["edges"]:
-                incoming[edge["v"]].append(edge["u"])
+                u, v = edge["u"], edge["v"]
+                incoming[v].append(u)
+                outgoing[u].append(v)
+
             for v in order:
                 if incoming[v]:
                     levels[v] = max(levels[u] + 1 for u in incoming[v])
+
             by_level: dict[int, list[int]] = {}
             for v in order:
                 by_level.setdefault(levels[v], []).append(v)
 
             num_levels = max(by_level.keys(), default=0) + 1
-            x_span = 760.0
+            rank_in_layer: dict[int, float] = {}
+            for lvl in range(num_levels):
+                for idx, v in enumerate(by_level.get(lvl, [])):
+                    rank_in_layer[v] = float(idx)
+
+            # 4 прохода бароцентрического упорядочения внутри слоёв (вперёд и назад)
+            for _ in range(2):
+                for lvl in range(1, num_levels):
+                    verts = by_level.get(lvl, [])
+                    verts.sort(
+                        key=lambda v: (
+                            sum(rank_in_layer[u] for u in incoming[v]) / len(incoming[v])
+                            if incoming[v]
+                            else rank_in_layer[v]
+                        )
+                    )
+                    for idx, v in enumerate(verts):
+                        rank_in_layer[v] = float(idx)
+                for lvl in range(num_levels - 2, -1, -1):
+                    verts = by_level.get(lvl, [])
+                    verts.sort(
+                        key=lambda v: (
+                            sum(rank_in_layer[w] for w in outgoing[v]) / len(outgoing[v])
+                            if outgoing[v]
+                            else rank_in_layer[v]
+                        )
+                    )
+                    for idx, v in enumerate(verts):
+                        rank_in_layer[v] = float(idx)
+
+            x_span = min(780.0, max(360.0, (num_levels - 1) * 155.0))
             positions: dict[int, tuple[float, float]] = {}
-            for lvl, verts in by_level.items():
+            for lvl in range(num_levels):
+                verts = by_level.get(lvl, [])
+                if not verts:
+                    continue
                 x = 0.0 if num_levels == 1 else -x_span * 0.5 + (lvl / (num_levels - 1)) * x_span
                 cnt = len(verts)
-                y_span = min(440.0, max(120.0, cnt * 88.0))
-                for idx, v in enumerate(verts):
-                    y = 0.0 if cnt == 1 else -y_span * 0.5 + (idx / (cnt - 1)) * y_span
-                    # Небольшой сдвиг по x внутри слоя, чтобы дуги между слоями не сливались
-                    x_jitter = ((idx % 2) - 0.5) * 28.0 if cnt > 2 else 0.0
-                    positions[v] = (x + x_jitter, y)
+                if cnt == 1:
+                    # Сдвигаем одиночные слои от общей оси y=0, чтобы длинные дуги не резали промежуточные модули
+                    v = verts[0]
+                    neighbors = [w for w in (incoming[v] + outgoing[v]) if w in positions]
+                    if neighbors:
+                        avg_y = sum(positions[w][1] for w in neighbors) / len(neighbors)
+                        y = max(-160.0, min(160.0, avg_y + (52.0 if lvl % 2 == 0 else -52.0)))
+                    else:
+                        y = 58.0 if lvl % 2 == 0 else -58.0
+                    positions[v] = (x, y)
+                else:
+                    y_span = min(440.0, max(165.0, (cnt - 1) * 118.0))
+                    for idx, v in enumerate(verts):
+                        y = -y_span * 0.5 + (idx / (cnt - 1)) * y_span
+                        x_jitter = ((idx % 2) - 0.5) * 28.0 if cnt >= 3 else 0.0
+                        positions[v] = (x + x_jitter, y)
             return positions
 
         # Круговая орбитальная раскладка (для графов с циклом)
@@ -968,6 +1016,7 @@ class Task1Scene(SpaceScene):
             item = self.add_edge(u, v, directed=True, weight=None, style_kind="beam")
             self._edge_map[(u, v)] = item
 
+        self.auto_curve_edges()
         status = self.reset_visualization()
         self.analysisUpdated.emit()
         self.statusChanged.emit(status)

@@ -12,6 +12,7 @@ from PySide6.QtGui import (
     QFont,
     QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
     QPolygonF,
     QRadialGradient,
@@ -51,6 +52,7 @@ class SpaceEdgeItem(QGraphicsItem):
         style_kind: EdgeStyle = "cable",
         capacity: float = 1.0,
         flow: float = 0.0,
+        curve_offset: float = 0.0,
     ) -> None:
         super().__init__()
         self.u_node = u_node
@@ -60,6 +62,7 @@ class SpaceEdgeItem(QGraphicsItem):
         self.style_kind = style_kind
         self.capacity = max(1.0, float(capacity))
         self.flow = max(0.0, float(flow))
+        self.curve_offset = float(curve_offset)
         self.state: EdgeState = "normal"
         self.flow_phase: float = 0.0
         self.badge_text: Optional[str] = None
@@ -95,27 +98,66 @@ class SpaceEdgeItem(QGraphicsItem):
         self.prepareGeometryChange()
         self.update()
 
-    def _endpoints(self) -> tuple[QPointF, QPointF, QPointF, float]:
+    def set_curve_offset(self, offset: float) -> None:
+        if abs(self.curve_offset - offset) > 1e-3:
+            self.curve_offset = float(offset)
+            self.update_geometry()
+
+    def _endpoints(self) -> tuple[QPointF, QPointF, QPointF, QPointF, QPointF, float]:
         p1 = self.u_node.pos()
         p2 = self.v_node.pos()
         dx = p2.x() - p1.x()
         dy = p2.y() - p1.y()
         dist = math.hypot(dx, dy)
         if dist < 1e-3:
-            return p1, p2, QPointF(1.0, 0.0), 0.0
+            return p1, p2, p1, QPointF(1.0, 0.0), QPointF(1.0, 0.0), 0.0
         ux, uy = dx / dist, dy / dist
+        nx, ny = -uy, ux
+        ctrl = QPointF(
+            (p1.x() + p2.x()) * 0.5 + nx * self.curve_offset,
+            (p1.y() + p2.y()) * 0.5 + ny * self.curve_offset,
+        )
         margin_u = self.u_node.radius + 5.0
         margin_v = self.v_node.radius + 5.0
         if dist <= margin_u + margin_v + 4.0:
-            return p1, p2, QPointF(ux, uy), dist
-        start = QPointF(p1.x() + ux * margin_u, p1.y() + uy * margin_u)
-        end = QPointF(p2.x() - ux * margin_v, p2.y() - uy * margin_v)
-        return start, end, QPointF(ux, uy), dist
+            u_vec = QPointF(ux, uy)
+            return p1, p2, ctrl, u_vec, u_vec, dist
+
+        if abs(self.curve_offset) < 1e-3:
+            start = QPointF(p1.x() + ux * margin_u, p1.y() + uy * margin_u)
+            end = QPointF(p2.x() - ux * margin_v, p2.y() - uy * margin_v)
+            u_vec = QPointF(ux, uy)
+            return start, end, ctrl, u_vec, u_vec, dist
+
+        s_dx, s_dy = ctrl.x() - p1.x(), ctrl.y() - p1.y()
+        s_len = max(1e-3, math.hypot(s_dx, s_dy))
+        e_dx, e_dy = p2.x() - ctrl.x(), p2.y() - ctrl.y()
+        e_len = max(1e-3, math.hypot(e_dx, e_dy))
+        start = QPointF(p1.x() + (s_dx / s_len) * margin_u, p1.y() + (s_dy / s_len) * margin_u)
+        end = QPointF(p2.x() - (e_dx / e_len) * margin_v, p2.y() - (e_dy / e_len) * margin_v)
+        return start, end, ctrl, QPointF(s_dx / s_len, s_dy / s_len), QPointF(e_dx / e_len, e_dy / e_len), dist
+
+    def _point_at(self, start: QPointF, ctrl: QPointF, end: QPointF, t: float) -> QPointF:
+        if abs(self.curve_offset) < 1e-3:
+            return QPointF(start.x() + (end.x() - start.x()) * t, start.y() + (end.y() - start.y()) * t)
+        mt = 1.0 - t
+        return QPointF(
+            mt * mt * start.x() + 2.0 * mt * t * ctrl.x() + t * t * end.x(),
+            mt * mt * start.y() + 2.0 * mt * t * ctrl.y() + t * t * end.y(),
+        )
+
+    def _edge_path(self, start: QPointF, ctrl: QPointF, end: QPointF) -> QPainterPath:
+        path = QPainterPath(start)
+        if abs(self.curve_offset) < 1e-3:
+            path.lineTo(end)
+        else:
+            path.quadTo(ctrl, end)
+        return path
 
     def boundingRect(self) -> QRectF:
         p1 = self.u_node.pos()
         p2 = self.v_node.pos()
-        pad = 34.0
+        pad = 38.0 + abs(self.curve_offset) * 0.65
         return QRectF(p1, p2).normalized().adjusted(-pad, -pad, pad, pad)
 
     def _base_width(self) -> float:
@@ -136,7 +178,7 @@ class SpaceEdgeItem(QGraphicsItem):
         option: QStyleOptionGraphicsItem,
         widget: Optional[QWidget] = None,
     ) -> None:
-        start, end, unit, dist = self._endpoints()
+        start, end, ctrl, _start_u, end_u, dist = self._endpoints()
         if dist < 8.0:
             return
 
@@ -145,127 +187,133 @@ class SpaceEdgeItem(QGraphicsItem):
 
         color = EDGE_COLORS[self.state]
         width = self._base_width()
+        path = self._edge_path(start, ctrl, end)
 
         if self.style_kind == "pipe":
-            self._paint_pipe(painter, start, end, unit, color, width)
+            self._paint_pipe(painter, path, start, ctrl, end, end_u, color, width)
         elif self.style_kind == "beam":
-            self._paint_beam(painter, start, end, unit, color, width)
+            self._paint_beam(painter, path, start, ctrl, end, end_u, color, width)
         elif self.style_kind == "corridor":
-            self._paint_corridor(painter, start, end, unit, color, width)
+            self._paint_corridor(painter, path, start, ctrl, end, end_u, color, width)
         else:
-            self._paint_cable(painter, start, end, unit, color, width)
+            self._paint_cable(painter, path, color, width)
 
         label = self.badge_text
         if label is None and self.weight is not None:
             label = f"{self.weight:g}"
         if label is not None:
-            self._paint_weight_badge(painter, start, end, label)
+            mid = self._point_at(start, ctrl, end, 0.5)
+            self._paint_weight_badge(painter, mid, label)
 
         painter.restore()
 
     def _paint_beam(
         self,
         painter: QPainter,
+        path: QPainterPath,
         start: QPointF,
+        ctrl: QPointF,
         end: QPointF,
-        unit: QPointF,
+        end_u: QPointF,
         color: QColor,
         width: float,
     ) -> None:
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         if self.state in ("active", "selected"):
             glow = QColor(color.red(), color.green(), color.blue(), 65)
             painter.setPen(QPen(glow, width + 6.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawLine(start, end)
+            painter.drawPath(path)
 
         pen = QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
-        painter.drawLine(start, end)
+        painter.drawPath(path)
 
         if self.state in ("active", "selected"):
-            pulse_pt = QPointF(
-                start.x() + (end.x() - start.x()) * self.flow_phase,
-                start.y() + (end.y() - start.y()) * self.flow_phase,
-            )
+            pulse_pt = self._point_at(start, ctrl, end, self.flow_phase)
             painter.setBrush(QColor(255, 255, 255, 220))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(pulse_pt, 3.2, 3.2)
 
         if self.directed:
-            self._paint_arrow(painter, end, unit, color, size=9.0 + width * 0.7)
+            self._paint_arrow(painter, end, end_u, color, size=9.0 + width * 0.7)
 
     def _paint_cable(
         self,
         painter: QPainter,
-        start: QPointF,
-        end: QPointF,
-        unit: QPointF,
+        path: QPainterPath,
         color: QColor,
         width: float,
     ) -> None:
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         outer = QColor(28, 36, 48, 220)
         painter.setPen(QPen(outer, width + 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(start, end)
+        painter.drawPath(path)
 
         if self.state in ("active", "selected"):
             glow = QColor(color.red(), color.green(), color.blue(), 75)
             painter.setPen(QPen(glow, width + 6.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawLine(start, end)
+            painter.drawPath(path)
 
         style = Qt.PenStyle.SolidLine if self.state != "dimmed" else Qt.PenStyle.DashLine
         painter.setPen(QPen(color, width, style, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(start, end)
+        painter.drawPath(path)
 
     def _paint_corridor(
         self,
         painter: QPainter,
+        path: QPainterPath,
         start: QPointF,
+        ctrl: QPointF,
         end: QPointF,
-        unit: QPointF,
+        end_u: QPointF,
         color: QColor,
         width: float,
     ) -> None:
-        nx, ny = -unit.y(), unit.x()
-        offset = 3.2
-        rail_color = QColor(color.red(), color.green(), color.blue(), max(45, color.alpha() // 2))
-        painter.setPen(QPen(rail_color, 1.0, Qt.PenStyle.DashLine))
-        painter.drawLine(
-            QPointF(start.x() + nx * offset, start.y() + ny * offset),
-            QPointF(end.x() + nx * offset, end.y() + ny * offset),
-        )
-        painter.drawLine(
-            QPointF(start.x() - nx * offset, start.y() - ny * offset),
-            QPointF(end.x() - nx * offset, end.y() - ny * offset),
-        )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if abs(self.curve_offset) < 1e-3:
+            nx, ny = -end_u.y(), end_u.x()
+            offset = 3.2
+            rail_color = QColor(color.red(), color.green(), color.blue(), max(45, color.alpha() // 2))
+            painter.setPen(QPen(rail_color, 1.0, Qt.PenStyle.DashLine))
+            painter.drawLine(
+                QPointF(start.x() + nx * offset, start.y() + ny * offset),
+                QPointF(end.x() + nx * offset, end.y() + ny * offset),
+            )
+            painter.drawLine(
+                QPointF(start.x() - nx * offset, start.y() - ny * offset),
+                QPointF(end.x() - nx * offset, end.y() - ny * offset),
+            )
 
         if self.state in ("active", "selected"):
             glow = QColor(color.red(), color.green(), color.blue(), 80)
             painter.setPen(QPen(glow, width + 6.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawLine(start, end)
+            painter.drawPath(path)
 
         painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(start, end)
+        painter.drawPath(path)
 
         if self.directed:
-            self._paint_arrow(painter, end, unit, color, size=8.5 + width * 0.6)
+            self._paint_arrow(painter, end, end_u, color, size=8.5 + width * 0.6)
 
     def _paint_pipe(
         self,
         painter: QPainter,
+        path: QPainterPath,
         start: QPointF,
+        ctrl: QPointF,
         end: QPointF,
-        unit: QPointF,
+        end_u: QPointF,
         color: QColor,
         width: float,
     ) -> None:
-        # Внешний корпус трубы (толщина зависит от пропускной способности)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         shell_color = QColor(34, 46, 64, 215)
         border_color = QColor(100, 130, 165, 160) if self.state == "normal" else color
         painter.setPen(QPen(border_color, width + 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(start, end)
+        painter.drawPath(path)
         painter.setPen(QPen(shell_color, max(2.0, width - 0.8), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(start, end)
+        painter.drawPath(path)
 
-        # Световой поток внутри трубы
         ratio = min(1.0, self.flow / self.capacity) if self.capacity > 0 else 0.0
         if ratio > 0.0 or self.state == "active":
             inner_width = max(2.2, (width - 2.0) * max(0.32, ratio))
@@ -273,23 +321,19 @@ class SpaceEdgeItem(QGraphicsItem):
             if self.state == "active":
                 stream_color = QColor(255, 209, 102, 230)
             painter.setPen(QPen(stream_color, inner_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawLine(start, end)
+            painter.drawPath(path)
 
-            # Движущиеся импульсы света внутри трубы
             num_pulses = 3
             painter.setPen(Qt.PenStyle.NoPen)
             for i in range(num_pulses):
                 t = (self.flow_phase + i / num_pulses) % 1.0
-                pt = QPointF(
-                    start.x() + (end.x() - start.x()) * t,
-                    start.y() + (end.y() - start.y()) * t,
-                )
+                pt = self._point_at(start, ctrl, end, t)
                 r = max(2.2, inner_width * 0.55)
                 painter.setBrush(QColor(225, 248, 255, 225))
                 painter.drawEllipse(pt, r, r)
 
         if self.directed:
-            self._paint_arrow(painter, end, unit, border_color, size=8.0 + width * 0.45)
+            self._paint_arrow(painter, end, end_u, border_color, size=8.0 + width * 0.45)
 
     def _paint_arrow(
         self,
@@ -310,11 +354,9 @@ class SpaceEdgeItem(QGraphicsItem):
     def _paint_weight_badge(
         self,
         painter: QPainter,
-        start: QPointF,
-        end: QPointF,
+        mid: QPointF,
         text: str,
     ) -> None:
-        mid = QPointF((start.x() + end.x()) * 0.5, (start.y() + end.y()) * 0.5)
         font = QFont("Monospace", 8, QFont.Weight.Bold)
         painter.setFont(font)
         fm = painter.fontMetrics()
@@ -650,6 +692,7 @@ class SpaceScene(QGraphicsScene):
         style_kind: EdgeStyle = "cable",
         capacity: float = 1.0,
         flow: float = 0.0,
+        curve_offset: float = 0.0,
     ) -> SpaceEdgeItem:
         edge = SpaceEdgeItem(
             self.nodes[u],
@@ -659,10 +702,56 @@ class SpaceScene(QGraphicsScene):
             style_kind=style_kind,
             capacity=capacity,
             flow=flow,
+            curve_offset=curve_offset,
         )
         self.addItem(edge)
         self.edges.append(edge)
         return edge
+
+    def auto_curve_edges(self) -> None:
+        """Разводит встречные дуги и изгибает рёбра, пересекающие промежуточные вершины."""
+        pair_set = {(e.u_node.vertex_id, e.v_node.vertex_id) for e in self.edges}
+        for edge in self.edges:
+            u = edge.u_node.vertex_id
+            v = edge.v_node.vertex_id
+            p1 = edge.u_node.pos()
+            p2 = edge.v_node.pos()
+            dx = p2.x() - p1.x()
+            dy = p2.y() - p1.y()
+            dist = math.hypot(dx, dy)
+            if dist < 1e-3:
+                continue
+
+            if edge.directed and (v, u) in pair_set:
+                edge.set_curve_offset(38.0)
+                continue
+
+            ux, uy = dx / dist, dy / dist
+            nx, ny = -uy, ux
+            best_sign = 0.0
+            max_penetration = 0.0
+            for wid, wnode in self.nodes.items():
+                if wid in (u, v):
+                    continue
+                wp = wnode.pos()
+                vx = wp.x() - p1.x()
+                vy = wp.y() - p1.y()
+                proj = vx * ux + vy * uy
+                if proj <= wnode.radius or proj >= dist - wnode.radius:
+                    continue
+                perp_dist = vx * nx + vy * ny
+                clearance = wnode.radius + 22.0
+                if abs(perp_dist) < clearance:
+                    penetration = clearance - abs(perp_dist)
+                    if penetration > max_penetration:
+                        max_penetration = penetration
+                        best_sign = -1.0 if perp_dist >= 0.0 else 1.0
+
+            if max_penetration > 0.0:
+                arc = min(135.0, max(54.0, max_penetration * 2.1 + 36.0))
+                edge.set_curve_offset(best_sign * arc)
+            else:
+                edge.set_curve_offset(0.0)
 
     def _on_anim_tick(self) -> None:
         dt = 0.033
