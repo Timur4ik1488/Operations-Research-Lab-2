@@ -36,6 +36,7 @@ from src.core.problem import (
 )
 from src.core.validation import validate_topo_sort_task
 from src.ui.scene_base import EdgeState, NodeShape, SpaceEdgeItem, SpaceScene, VertexState
+from src.ui.styles import SIDE_PANEL_STYLESHEET
 
 AUTHOR = "Лебедев"
 TASK_TYPE = "topological_sort"
@@ -559,85 +560,11 @@ class Task1Panel(QFrame):
 
         self.setObjectName("Task1Panel")
         self.setFixedWidth(340)
-        self.setStyleSheet(
-            """
-            #Task1Panel {
-                background-color: #0b111b;
-                border-left: 1px solid #223044;
-            }
-            QLabel {
-                color: #cbd5e1;
-                font-size: 12px;
-            }
-            QLabel#SectionTitle {
-                color: #38bdf8;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.6px;
-            }
-            QLabel#ResultBox {
-                background-color: #080d16;
-                border: 1px solid #1e293b;
-                border-radius: 5px;
-                padding: 7px;
-                color: #e2e8f0;
-                font-family: Monospace;
-                font-size: 11px;
-            }
-            QComboBox, QSpinBox {
-                background-color: #131b29;
-                color: #f1f5f9;
-                border: 1px solid #2d3e55;
-                border-radius: 4px;
-                padding: 4px 7px;
-                font-size: 12px;
-            }
-            QPushButton {
-                background-color: #162030;
-                color: #dbeafe;
-                border: 1px solid #2d3e55;
-                border-radius: 5px;
-                padding: 5px 9px;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #1f2e45;
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-            QPushButton#PrimaryRunBtn {
-                background-color: #14532d;
-                border-color: #22c55e;
-                color: #ecfdf5;
-            }
-            QPushButton#PrimaryRunBtn:hover {
-                background-color: #166534;
-                border-color: #4ade80;
-            }
-            QTableWidget {
-                background-color: #080d16;
-                color: #e2e8f0;
-                gridline-color: #1e293b;
-                border: 1px solid #1e293b;
-                border-radius: 4px;
-                font-family: Monospace;
-                font-size: 11px;
-            }
-            QHeaderView::section {
-                background-color: #131c2b;
-                color: #93c5fd;
-                border: none;
-                border-bottom: 1px solid #223044;
-                padding: 3px;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            """
-        )
+        self.setStyleSheet(SIDE_PANEL_STYLESHEET)
 
         self._setup_ui()
         self._scene.analysisUpdated.connect(self.refresh_results)
+        self._scene.strategyChanged.connect(self._sync_mode_combo)
         self.refresh_results()
 
     def _setup_ui(self) -> None:
@@ -647,9 +574,11 @@ class Task1Panel(QFrame):
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
 
         body = QWidget(scroll)
+        body.setObjectName("PanelBody")
+        body.setStyleSheet("#PanelBody { background: transparent; }")
         layout = QVBoxLayout(body)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(10)
@@ -754,6 +683,13 @@ class Task1Panel(QFrame):
         scroll.setWidget(body)
         outer.addWidget(scroll)
 
+    def _sync_mode_combo(self, mode: str) -> None:
+        idx = self._mode_combo.findData(mode)
+        if idx >= 0 and self._mode_combo.currentIndex() != idx:
+            self._mode_combo.blockSignals(True)
+            self._mode_combo.setCurrentIndex(idx)
+            self._mode_combo.blockSignals(False)
+
     def _on_mode_changed(self) -> None:
         mode = self._mode_combo.currentData()
         if mode in ("kahn", "dfs", "both"):
@@ -776,6 +712,8 @@ class Task1Panel(QFrame):
 
     def _on_run_compare(self) -> None:
         self._scene.rerun_current_graph()
+        status = self._scene.step_to_end()
+        self._scene.statusChanged.emit(status)
 
     def refresh_results(self) -> None:
         graph = self._scene.current_graph
@@ -855,10 +793,28 @@ class Task1Scene(SpaceScene):
     def create_control_panel(self, parent: Optional[QWidget] = None) -> Optional[QWidget]:
         return Task1Panel(self, parent)
 
+    def strategy_options(self) -> list[tuple[str, str]]:
+        return [
+            ("Оба (Кан → ПВГ)", "both"),
+            ("Кан (BFS)", "kahn"),
+            ("DFS (ПВГ)", "dfs"),
+        ]
+
+    def current_strategy(self) -> str:
+        return self.algo_mode
+
+    def set_strategy(self, key: str) -> None:
+        if key in ("kahn", "dfs", "both"):
+            self.set_algorithm_mode(key)  # type: ignore[arg-type]
+
+    def is_at_end(self) -> bool:
+        return self._step_idx + 1 >= len(self._steps)
+
     def set_algorithm_mode(self, mode: AlgoMode) -> None:
-        self.algo_mode = mode
+        if self.algo_mode != mode:
+            self.algo_mode = mode
+            self.strategyChanged.emit(mode)
         self.rerun_current_graph()
-        self.statusChanged.emit(self.reset_visualization())
 
     def load_sample_dag(self) -> None:
         self.load_graph(get_sample_task()["graph"], use_sample_positions=True)

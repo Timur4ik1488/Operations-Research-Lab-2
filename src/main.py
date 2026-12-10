@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QStackedLayout, QStacke
 
 from src.core.problem import TaskType
 from src.ui.cabin import CabinScreen
+from src.ui.styles import DARK_POPUP_STYLESHEET, build_dark_palette
 from src.ui.visualization import VisualizationScreen
 
 
@@ -28,6 +29,11 @@ class SatelliteWindow(QMainWindow):
         self.setWindowTitle("Внутри спутника")
         self.resize(1120, 720)
         self.setMinimumSize(860, 560)
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.setStyle("Fusion")
+            app.setPalette(build_dark_palette())
+            app.setStyleSheet(DARK_POPUP_STYLESHEET)
         self.setStyleSheet("QMainWindow { background-color: #050811; }")
 
         self.stack = QStackedWidget(self)

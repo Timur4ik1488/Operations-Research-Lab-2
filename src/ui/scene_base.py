@@ -626,6 +626,7 @@ class SpaceScene(QGraphicsScene):
     """Базовый класс космической сцены для визуализации графов."""
 
     statusChanged = Signal(str)
+    strategyChanged = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -780,6 +781,32 @@ class SpaceScene(QGraphicsScene):
     def step_forward(self) -> tuple[bool, str]:
         """Выполняет один шаг визуализации. Возвращает (есть_ли_ещё_шаги, статус)."""
         return False, "Готово."
+
+    def is_at_end(self) -> bool:
+        """Возвращает True, если все шаги визуализации уже пройдены."""
+        return False
+
+    def step_to_end(self) -> str:
+        """Выполняет все оставшиеся шаги и показывает итоговое состояние."""
+        last_msg = self.reset_visualization()
+        for _ in range(5000):
+            has_more, msg = self.step_forward()
+            last_msg = msg
+            if not has_more:
+                break
+        return last_msg
+
+    def strategy_options(self) -> list[tuple[str, str]]:
+        """Возвращает список (подпись, ключ) для выбора стратегии в нижней панели."""
+        return []
+
+    def current_strategy(self) -> str:
+        """Текущий ключ стратегии визуализации."""
+        return ""
+
+    def set_strategy(self, key: str) -> None:
+        """Переключает стратегию визуализации."""
+        _ = key
 
     def create_control_panel(self, parent: Optional[QWidget] = None) -> Optional[QWidget]:
         """Возвращает виджет-меню задания для боковой панели или None."""

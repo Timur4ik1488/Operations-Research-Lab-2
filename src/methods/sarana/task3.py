@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from src.core.problem import (
     BenchmarkPoint,
+    DijkstraImpl,
     DijkstraResult,
     DijkstraTask,
     Edge,
@@ -39,6 +40,7 @@ from src.core.problem import (
 )
 from src.core.validation import validate_dijkstra_task
 from src.ui.scene_base import EdgeState, NodeShape, SpaceEdgeItem, SpaceScene, VertexState
+from src.ui.styles import SIDE_PANEL_STYLESHEET
 
 AUTHOR = "Сарана"
 TASK_TYPE = "dijkstra"
@@ -569,85 +571,11 @@ class Task3Panel(QFrame):
 
         self.setObjectName("Task3Panel")
         self.setFixedWidth(345)
-        self.setStyleSheet(
-            """
-            #Task3Panel {
-                background-color: #0b111b;
-                border-left: 1px solid #223044;
-            }
-            QLabel {
-                color: #cbd5e1;
-                font-size: 12px;
-            }
-            QLabel#SectionTitle {
-                color: #38bdf8;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.6px;
-            }
-            QLabel#ResultBox {
-                background-color: #080d16;
-                border: 1px solid #1e293b;
-                border-radius: 5px;
-                padding: 7px;
-                color: #e2e8f0;
-                font-family: Monospace;
-                font-size: 11px;
-            }
-            QComboBox, QSpinBox {
-                background-color: #131b29;
-                color: #f1f5f9;
-                border: 1px solid #2d3e55;
-                border-radius: 4px;
-                padding: 4px 7px;
-                font-size: 12px;
-            }
-            QPushButton {
-                background-color: #162030;
-                color: #dbeafe;
-                border: 1px solid #2d3e55;
-                border-radius: 5px;
-                padding: 5px 9px;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #1f2e45;
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-            QPushButton#PrimaryRunBtn {
-                background-color: #14532d;
-                border-color: #22c55e;
-                color: #ecfdf5;
-            }
-            QPushButton#PrimaryRunBtn:hover {
-                background-color: #166534;
-                border-color: #4ade80;
-            }
-            QTableWidget {
-                background-color: #080d16;
-                color: #e2e8f0;
-                gridline-color: #1e293b;
-                border: 1px solid #1e293b;
-                border-radius: 4px;
-                font-family: Monospace;
-                font-size: 11px;
-            }
-            QHeaderView::section {
-                background-color: #131c2b;
-                color: #93c5fd;
-                border: none;
-                border-bottom: 1px solid #223044;
-                padding: 3px;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            """
-        )
+        self.setStyleSheet(SIDE_PANEL_STYLESHEET)
 
         self._setup_ui()
         self._scene.analysisUpdated.connect(self.refresh_results)
+        self._scene.strategyChanged.connect(self._sync_impl_combo)
         self._sync_vertex_combos()
         self.refresh_results()
 
@@ -658,9 +586,11 @@ class Task3Panel(QFrame):
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
 
         body = QWidget(scroll)
+        body.setObjectName("PanelBody")
+        body.setStyleSheet("#PanelBody { background: transparent; }")
         layout = QVBoxLayout(body)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(9)
@@ -683,15 +613,22 @@ class Task3Panel(QFrame):
 
         st_grid = QGridLayout()
         st_grid.setSpacing(6)
-        st_grid.addWidget(QLabel("Старт (s):", body), 0, 0)
+        st_grid.addWidget(QLabel("Версия:", body), 0, 0)
+        self._impl_combo = QComboBox(body)
+        for lbl, key in self._scene.strategy_options():
+            self._impl_combo.addItem(lbl, key)
+        self._impl_combo.currentIndexChanged.connect(self._on_impl_changed)
+        st_grid.addWidget(self._impl_combo, 0, 1)
+
+        st_grid.addWidget(QLabel("Старт (s):", body), 1, 0)
         self._start_combo = QComboBox(body)
         self._start_combo.currentIndexChanged.connect(self._on_st_changed)
-        st_grid.addWidget(self._start_combo, 0, 1)
+        st_grid.addWidget(self._start_combo, 1, 1)
 
-        st_grid.addWidget(QLabel("Цель (t):", body), 1, 0)
+        st_grid.addWidget(QLabel("Цель (t):", body), 2, 0)
         self._target_combo = QComboBox(body)
         self._target_combo.currentIndexChanged.connect(self._on_st_changed)
-        st_grid.addWidget(self._target_combo, 1, 1)
+        st_grid.addWidget(self._target_combo, 2, 1)
         layout.addLayout(st_grid)
 
         rnd_row = QHBoxLayout()
@@ -711,9 +648,9 @@ class Task3Panel(QFrame):
         btn_row.setSpacing(6)
         self._weights_btn = QPushButton("Новые веса", body)
         self._weights_btn.clicked.connect(self._scene.randomize_weights)
-        self._run_btn = QPushButton("▶ Прогон (Куча vs O(V²))", body)
+        self._run_btn = QPushButton("▶ Прогон (итог)", body)
         self._run_btn.setObjectName("PrimaryRunBtn")
-        self._run_btn.clicked.connect(self._scene.rerun_current)
+        self._run_btn.clicked.connect(self._on_run_final)
         btn_row.addWidget(self._weights_btn)
         btn_row.addWidget(self._run_btn)
         layout.addLayout(btn_row)
@@ -764,6 +701,23 @@ class Task3Panel(QFrame):
         self._target_combo.setCurrentIndex(self._scene.target if self._scene.target is not None else 0)
         self._start_combo.blockSignals(False)
         self._target_combo.blockSignals(False)
+
+    def _sync_impl_combo(self, key: str) -> None:
+        idx = self._impl_combo.findData(key)
+        if idx >= 0 and self._impl_combo.currentIndex() != idx:
+            self._impl_combo.blockSignals(True)
+            self._impl_combo.setCurrentIndex(idx)
+            self._impl_combo.blockSignals(False)
+
+    def _on_impl_changed(self) -> None:
+        key = self._impl_combo.currentData()
+        if isinstance(key, str):
+            self._scene.set_strategy(key)
+
+    def _on_run_final(self) -> None:
+        self._scene.rerun_current()
+        status = self._scene.step_to_end()
+        self._scene.statusChanged.emit(status)
 
     def _on_preset_changed(self) -> None:
         key = self._preset_combo.currentData()
@@ -836,6 +790,7 @@ class Task3Scene(SpaceScene):
         self.current_graph: GraphData = get_sample_task()["graph"]
         self.source: int = 0
         self.target: Optional[int] = 5
+        self.implementation: DijkstraImpl = "both"
         self._sublabels: Optional[list[str]] = None
         self.last_result: DijkstraResult = {
             "status": "ok",
@@ -853,6 +808,26 @@ class Task3Scene(SpaceScene):
 
     def create_control_panel(self, parent: Optional[QWidget] = None) -> Optional[QWidget]:
         return Task3Panel(self, parent)
+
+    def strategy_options(self) -> list[tuple[str, str]]:
+        return [
+            ("Обе (Куча + O(V²))", "both"),
+            ("Двоичная куча", "heap"),
+            ("Наивная O(V²)", "naive"),
+        ]
+
+    def current_strategy(self) -> str:
+        return self.implementation
+
+    def set_strategy(self, key: str) -> None:
+        if key in ("both", "heap", "naive"):
+            if self.implementation != key:
+                self.implementation = key  # type: ignore[assignment]
+                self.strategyChanged.emit(key)
+            self.rerun_current()
+
+    def is_at_end(self) -> bool:
+        return self._step_idx + 1 >= len(self._steps)
 
     def vertex_labels(self) -> list[str]:
         n = self.current_graph["num_vertices"]
@@ -936,7 +911,7 @@ class Task3Scene(SpaceScene):
             "graph": self.current_graph,
             "source": self.source,
             "target": self.target,
-            "implementation": "both",
+            "implementation": self.implementation,
         }
         self.last_result = solve_dijkstra(task)
         self._steps = self.last_result["steps"]

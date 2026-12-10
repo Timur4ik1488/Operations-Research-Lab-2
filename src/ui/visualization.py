@@ -6,6 +6,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -20,6 +21,7 @@ from src.core.problem import TaskType
 from src.methods import TASK_BY_TYPE
 from src.ui.experiments import ExperimentOverlay
 from src.ui.scene_base import SpaceGraphicsView, SpaceScene
+from src.ui.styles import DARK_POPUP_STYLESHEET
 
 
 class VisualizationScreen(QWidget):
@@ -47,7 +49,6 @@ class VisualizationScreen(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Область сцены + опциональная боковая панель задания
         self._stage = QWidget(self)
         self._stage_layout = QHBoxLayout(self._stage)
         self._stage_layout.setContentsMargins(0, 0, 0, 0)
@@ -62,12 +63,12 @@ class VisualizationScreen(QWidget):
 
         root.addWidget(self._stage, 1)
 
-        # Одна тонкая панель управления внизу
         bar = QFrame(self)
         bar.setObjectName("ControlBar")
         bar.setFixedHeight(44)
         bar.setStyleSheet(
-            """
+            DARK_POPUP_STYLESHEET
+            + """
             #ControlBar {
                 background-color: #0b1018;
                 border-top: 1px solid #223044;
@@ -77,7 +78,7 @@ class VisualizationScreen(QWidget):
                 color: #dbeafe;
                 border: 1px solid #2d3e55;
                 border-radius: 5px;
-                padding: 4px 11px;
+                padding: 4px 10px;
                 font-size: 12px;
                 font-weight: 600;
             }
@@ -121,6 +122,15 @@ class VisualizationScreen(QWidget):
         self._back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._back_btn.clicked.connect(self._on_back)
 
+        self._strategy_sep = self._make_sep(bar)
+        self._strategy_label = QLabel("Стратегия:", bar)
+        self._strategy_combo = QComboBox(bar)
+        self._strategy_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._strategy_combo.setMinimumWidth(185)
+        self._strategy_combo.setMaximumWidth(260)
+        self._strategy_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._strategy_combo.currentIndexChanged.connect(self._on_bar_strategy_changed)
+
         self._step_btn = QPushButton("Шаг", bar)
         self._step_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._step_btn.clicked.connect(self._on_step)
@@ -130,16 +140,20 @@ class VisualizationScreen(QWidget):
         self._auto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._auto_btn.toggled.connect(self._on_auto_toggled)
 
+        self._final_btn = QPushButton("Финал", bar)
+        self._final_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._final_btn.clicked.connect(self._on_final)
+
         speed_label = QLabel("Скорость", bar)
         self._speed_slider = QSlider(Qt.Orientation.Horizontal, bar)
         self._speed_slider.setRange(0, len(self.SPEED_INTERVALS_MS) - 1)
         self._speed_slider.setValue(1)
-        self._speed_slider.setFixedWidth(74)
+        self._speed_slider.setFixedWidth(68)
         self._speed_slider.setCursor(Qt.CursorShape.PointingHandCursor)
         self._speed_slider.valueChanged.connect(self._on_speed_changed)
 
         self._speed_value_label = QLabel(self.SPEED_LABELS[1], bar)
-        self._speed_value_label.setFixedWidth(30)
+        self._speed_value_label.setFixedWidth(28)
 
         self._reset_btn = QPushButton("Сброс", bar)
         self._reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -158,9 +172,13 @@ class VisualizationScreen(QWidget):
         self._panel_toggle_btn.hide()
 
         bar_layout.addWidget(self._back_btn)
+        bar_layout.addWidget(self._strategy_sep)
+        bar_layout.addWidget(self._strategy_label)
+        bar_layout.addWidget(self._strategy_combo)
         bar_layout.addWidget(self._make_sep(bar))
         bar_layout.addWidget(self._step_btn)
         bar_layout.addWidget(self._auto_btn)
+        bar_layout.addWidget(self._final_btn)
         bar_layout.addWidget(speed_label)
         bar_layout.addWidget(self._speed_slider)
         bar_layout.addWidget(self._speed_value_label)
@@ -169,11 +187,11 @@ class VisualizationScreen(QWidget):
         bar_layout.addWidget(self._experiment_btn)
         bar_layout.addWidget(self._panel_toggle_btn)
 
-        bar_layout.addSpacing(10)
+        bar_layout.addSpacing(8)
 
         self._status_label = QLabel("", bar)
         self._status_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self._status_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+        self._status_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         self._status_label.setStyleSheet("color: #cbd5e1; font-size: 12px;")
         bar_layout.addWidget(self._status_label, 1)
 
@@ -187,7 +205,7 @@ class VisualizationScreen(QWidget):
         return sep
 
     def load_task(self, task_type: TaskType) -> None:
-        """Загружает космическую сцену и меню для выбранного задания."""
+        """Загружает космическую сцену, стратегию и меню для выбранного задания."""
         self.stop_auto()
         self._experiment_btn.setChecked(False)
         self._experiment_overlay.hide()
@@ -205,8 +223,24 @@ class VisualizationScreen(QWidget):
         self._current_scene = scene
         self._view.setScene(scene)
         scene.statusChanged.connect(self._on_scene_status_changed)
+        scene.strategyChanged.connect(self._sync_bar_strategy)
         if old_scene is not None:
             old_scene.deleteLater()
+
+        options = scene.strategy_options()
+        self._strategy_combo.blockSignals(True)
+        self._strategy_combo.clear()
+        for label, key in options:
+            self._strategy_combo.addItem(label, key)
+        has_strat = bool(options)
+        self._strategy_sep.setVisible(has_strat)
+        self._strategy_label.setVisible(has_strat)
+        self._strategy_combo.setVisible(has_strat)
+        if has_strat:
+            idx = self._strategy_combo.findData(scene.current_strategy())
+            if idx >= 0:
+                self._strategy_combo.setCurrentIndex(idx)
+        self._strategy_combo.blockSignals(False)
 
         side_panel = scene.create_control_panel(self._stage)
         if side_panel is not None:
@@ -224,6 +258,21 @@ class VisualizationScreen(QWidget):
 
         status = scene.reset_visualization()
         self._set_status(status)
+
+    def _on_bar_strategy_changed(self) -> None:
+        if self._current_scene is None:
+            return
+        key = self._strategy_combo.currentData()
+        if isinstance(key, str) and key:
+            self.stop_auto()
+            self._current_scene.set_strategy(key)
+
+    def _sync_bar_strategy(self, key: str) -> None:
+        idx = self._strategy_combo.findData(key)
+        if idx >= 0 and self._strategy_combo.currentIndex() != idx:
+            self._strategy_combo.blockSignals(True)
+            self._strategy_combo.setCurrentIndex(idx)
+            self._strategy_combo.blockSignals(False)
 
     def _on_scene_status_changed(self, text: str) -> None:
         self.stop_auto()
@@ -261,14 +310,27 @@ class VisualizationScreen(QWidget):
         if not has_more:
             self.stop_auto()
 
+    def _on_final(self) -> None:
+        if self._current_scene is None:
+            return
+        self.stop_auto()
+        status = self._current_scene.step_to_end()
+        self._set_status(status)
+
     def _on_auto_step(self) -> None:
         self._on_step()
 
     def _on_auto_toggled(self, checked: bool) -> None:
         if checked:
-            self._on_step()
-            if self._auto_btn.isChecked():
-                self._auto_timer.start()
+            if self._current_scene is not None:
+                if self._current_scene.is_at_end():
+                    self._current_scene.reset_visualization()
+                has_more, status = self._current_scene.step_forward()
+                self._set_status(status)
+                if has_more:
+                    self._auto_timer.start()
+                else:
+                    self.stop_auto()
         else:
             self._auto_timer.stop()
 

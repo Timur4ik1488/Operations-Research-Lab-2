@@ -36,6 +36,7 @@ from src.methods.kirichenko.examples import (
 from src.methods.kirichenko.experiment import run_path_strategy_experiment
 from src.methods.kirichenko.ford_fulkerson import solve_ford_fulkerson
 from src.ui.scene_base import EdgeState, NodeShape, SpaceEdgeItem, SpaceScene, VertexState
+from src.ui.styles import SIDE_PANEL_STYLESHEET
 
 AUTHOR = "Кириченко"
 TASK_TYPE = "ford_fulkerson"
@@ -79,85 +80,11 @@ class Task4Panel(QFrame):
 
         self.setObjectName("Task4Panel")
         self.setFixedWidth(345)
-        self.setStyleSheet(
-            """
-            #Task4Panel {
-                background-color: #0b111b;
-                border-left: 1px solid #223044;
-            }
-            QLabel {
-                color: #cbd5e1;
-                font-size: 12px;
-            }
-            QLabel#SectionTitle {
-                color: #38bdf8;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.6px;
-            }
-            QLabel#ResultBox {
-                background-color: #080d16;
-                border: 1px solid #1e293b;
-                border-radius: 5px;
-                padding: 7px;
-                color: #e2e8f0;
-                font-family: Monospace;
-                font-size: 11px;
-            }
-            QComboBox, QSpinBox {
-                background-color: #131b29;
-                color: #f1f5f9;
-                border: 1px solid #2d3e55;
-                border-radius: 4px;
-                padding: 4px 7px;
-                font-size: 12px;
-            }
-            QPushButton {
-                background-color: #162030;
-                color: #dbeafe;
-                border: 1px solid #2d3e55;
-                border-radius: 5px;
-                padding: 5px 9px;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #1f2e45;
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-            QPushButton#PrimaryRunBtn {
-                background-color: #14532d;
-                border-color: #22c55e;
-                color: #ecfdf5;
-            }
-            QPushButton#PrimaryRunBtn:hover {
-                background-color: #166534;
-                border-color: #4ade80;
-            }
-            QTableWidget {
-                background-color: #080d16;
-                color: #e2e8f0;
-                gridline-color: #1e293b;
-                border: 1px solid #1e293b;
-                border-radius: 4px;
-                font-family: Monospace;
-                font-size: 11px;
-            }
-            QHeaderView::section {
-                background-color: #131c2b;
-                color: #93c5fd;
-                border: none;
-                border-bottom: 1px solid #223044;
-                padding: 3px;
-                font-size: 11px;
-                font-weight: 600;
-            }
-            """
-        )
+        self.setStyleSheet(SIDE_PANEL_STYLESHEET)
 
         self._setup_ui()
         self._scene.analysisUpdated.connect(self.refresh_results)
+        self._scene.strategyChanged.connect(self._sync_strat_combo)
         self.refresh_results()
 
     def _setup_ui(self) -> None:
@@ -167,9 +94,11 @@ class Task4Panel(QFrame):
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
 
         body = QWidget(scroll)
+        body.setObjectName("PanelBody")
+        body.setStyleSheet("#PanelBody { background: transparent; }")
         layout = QVBoxLayout(body)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(9)
@@ -207,9 +136,9 @@ class Task4Panel(QFrame):
         grid.addWidget(self._m_spin, 1, 1)
         layout.addLayout(grid)
 
-        self._run_btn = QPushButton("▶ Прогон (Max Flow / Min Cut)", body)
+        self._run_btn = QPushButton("▶ Прогон (показать итог)", body)
         self._run_btn.setObjectName("PrimaryRunBtn")
-        self._run_btn.clicked.connect(self._on_params_changed)
+        self._run_btn.clicked.connect(self._on_run_final)
         layout.addWidget(self._run_btn)
 
         r_title = QLabel("ПОТОК И МИНИМАЛЬНЫЙ РАЗРЕЗ", body)
@@ -241,6 +170,18 @@ class Task4Panel(QFrame):
         layout.addStretch(1)
         scroll.setWidget(body)
         outer.addWidget(scroll)
+
+    def _sync_strat_combo(self, strategy: str) -> None:
+        idx = self._strat_combo.findData(strategy)
+        if idx >= 0 and self._strat_combo.currentIndex() != idx:
+            self._strat_combo.blockSignals(True)
+            self._strat_combo.setCurrentIndex(idx)
+            self._strat_combo.blockSignals(False)
+
+    def _on_run_final(self) -> None:
+        self._on_params_changed()
+        status = self._scene.step_to_end()
+        self._scene.statusChanged.emit(status)
 
     def _on_params_changed(self) -> None:
         net_key = self._net_combo.currentData()
@@ -307,10 +248,26 @@ class Task4Scene(SpaceScene):
     def create_control_panel(self, parent: Optional[QWidget] = None) -> Optional[QWidget]:
         return Task4Panel(self, parent)
 
+    def strategy_options(self) -> list[tuple[str, str]]:
+        return [(label, strat) for strat, label in STRATEGY_LABELS.items()]
+
+    def current_strategy(self) -> str:
+        return self.strategy
+
+    def set_strategy(self, key: str) -> None:
+        if key in ("bfs", "dfs", "bad_dfs"):
+            self.configure_network(self.network_key, key, self.m_value)  # type: ignore[arg-type]
+
+    def is_at_end(self) -> bool:
+        return self._step_idx + 1 >= len(self._vis_steps)
+
     def configure_network(self, network_key: NetworkKey, strategy: FlowStrategy, m_value: int) -> None:
+        prev_strat = self.strategy
         self.network_key = network_key
         self.strategy = strategy
         self.m_value = m_value
+        if prev_strat != strategy:
+            self.strategyChanged.emit(strategy)
 
         if network_key == "demo_7v":
             self.current_task = build_demo_network_7v(strategy=strategy)
