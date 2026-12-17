@@ -89,7 +89,7 @@ QLabel#ResultBox {
     font-family: Monospace;
     font-size: 11px;
 }
-QSpinBox {
+QSpinBox, QDoubleSpinBox {
     background-color: #131b29;
     color: #f1f5f9;
     border: 1px solid #2d3e55;
@@ -97,7 +97,7 @@ QSpinBox {
     padding: 4px 7px;
     font-size: 12px;
 }
-QSpinBox:hover {
+QSpinBox:hover, QDoubleSpinBox:hover {
     border-color: #38bdf8;
 }
 QPushButton {

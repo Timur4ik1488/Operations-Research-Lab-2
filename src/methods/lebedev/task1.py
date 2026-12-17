@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -168,7 +169,7 @@ def dfs_topological_sort(
 ) -> tuple[Optional[list[int]], dict[str, list[int]], list[dict[str, object]]]:
     """Топологическая сортировка через ПВГ (DFS) по убыванию времени выхода tk[i]."""
     num = [0] * n
-    ftr = [0] * n
+    ftr = [-1] * n
     tn = [0] * n
     tk = [0] * n
     clock = 0
@@ -204,7 +205,7 @@ def dfs_topological_sort(
             v = next(it, -1)  # type: ignore[arg-type]
             if v != -1:
                 if num[v] == 0:
-                    ftr[v] = u + 1
+                    ftr[v] = u
                     clock += 1
                     tn[v] = clock
                     num[v] = k
@@ -411,8 +412,10 @@ def get_cyclic_sample_graph() -> GraphData:
 
 def generate_random_dag(
     num_vertices: int,
-    avg_out_degree: int = 3,
+    avg_out_degree: float = 3.0,
     seed: int = 42,
+    *,
+    max_jump: Optional[int] = None,
 ) -> GraphData:
     """Генерирует случайный DAG на num_vertices вершинах без циклов."""
     rng = random.Random(seed)
@@ -420,13 +423,18 @@ def generate_random_dag(
     rng.shuffle(perm)
 
     max_edges = num_vertices * (num_vertices - 1) // 2
-    target_edges = min(max_edges, num_vertices * avg_out_degree)
+    if max_jump is not None and max_jump >= 1:
+        # Оценка максимального числа пар при ограниченном разбросе позиций
+        span = min(num_vertices - 1, max_jump)
+        max_edges = min(max_edges, sum(min(span, num_vertices - 1 - a) for a in range(num_vertices - 1)))
+    target_edges = min(max_edges, max(1, round(num_vertices * avg_out_degree)))
 
     edges: list[Edge] = []
     seen: set[tuple[int, int]] = set()
     while len(edges) < target_edges:
         a = rng.randrange(num_vertices - 1)
-        b = rng.randrange(a + 1, num_vertices)
+        upper = num_vertices if max_jump is None else min(num_vertices, a + 1 + max_jump)
+        b = rng.randrange(a + 1, upper)
         u, v = perm[a], perm[b]
         pair = (u, v)
         if pair not in seen:
@@ -612,13 +620,15 @@ class Task1Panel(QFrame):
         params_grid.addWidget(QLabel("Вершины V:", body), 0, 0)
         self._v_spin = QSpinBox(body)
         self._v_spin.setRange(4, 24)
-        self._v_spin.setValue(9)
+        self._v_spin.setValue(8)
         params_grid.addWidget(self._v_spin, 0, 1)
 
-        params_grid.addWidget(QLabel("Связи E/V:", body), 1, 0)
-        self._deg_spin = QSpinBox(body)
-        self._deg_spin.setRange(1, 5)
-        self._deg_spin.setValue(2)
+        params_grid.addWidget(QLabel("Плотность E/V:", body), 1, 0)
+        self._deg_spin = QDoubleSpinBox(body)
+        self._deg_spin.setRange(0.8, 4.0)
+        self._deg_spin.setSingleStep(0.2)
+        self._deg_spin.setDecimals(1)
+        self._deg_spin.setValue(1.4)
         params_grid.addWidget(self._deg_spin, 1, 1)
 
         params_grid.addWidget(QLabel("Seed:", body), 2, 0)
@@ -749,10 +759,11 @@ class Task1Panel(QFrame):
         tk = meta.get("tk", [])
         self._meta_table.setRowCount(n)
         for row in range(n):
+            ftr_txt = "—" if (row >= len(ftr) or ftr[row] < 0) else str(ftr[row])
             vals = (
                 str(row),
                 str(num[row]) if row < len(num) else "—",
-                str(ftr[row]) if row < len(ftr) else "—",
+                ftr_txt,
                 str(tn[row]) if row < len(tn) else "—",
                 str(tk[row]) if row < len(tk) else "—",
             )
@@ -819,8 +830,15 @@ class Task1Scene(SpaceScene):
     def load_sample_dag(self) -> None:
         self.load_graph(get_sample_task()["graph"], use_sample_positions=True)
 
-    def load_random_dag(self, num_vertices: int, avg_out_degree: int, seed: int) -> None:
-        self.load_graph(generate_random_dag(num_vertices, avg_out_degree=avg_out_degree, seed=seed))
+    def load_random_dag(self, num_vertices: int, avg_out_degree: float, seed: int) -> None:
+        self.load_graph(
+            generate_random_dag(
+                num_vertices,
+                avg_out_degree=avg_out_degree,
+                seed=seed,
+                max_jump=max(3, num_vertices // 2),
+            )
+        )
 
     def load_cyclic_graph(self) -> None:
         self.load_graph(get_cyclic_sample_graph())
