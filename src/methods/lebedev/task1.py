@@ -6,13 +6,14 @@ import math
 import random
 import time
 from collections import deque
-from typing import Literal, Optional
+from pathlib import Path
+from typing import Any, Literal, Optional, Sequence, Union
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox,
-    QDoubleSpinBox,
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -27,6 +28,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.graph_io import (
+    VertexRef,
+    build_graph_from_edge_tuples,
+    load_graph_from_csv_file,
+    load_graph_from_json_file,
+    parse_edge_list_lines,
+    parse_graph_csv,
+    parse_graph_json,
+)
 from src.core.problem import (
     BenchmarkPoint,
     Edge,
@@ -36,6 +46,7 @@ from src.core.problem import (
     TopoSortTask,
 )
 from src.core.validation import validate_topo_sort_task
+from src.ui.graph_input_dialog import ManualGraphDialog, load_graph_via_file_dialog
 from src.ui.scene_base import EdgeState, NodeShape, SpaceEdgeItem, SpaceScene, VertexState
 from src.ui.styles import SIDE_PANEL_STYLESHEET
 
@@ -509,6 +520,82 @@ run_stub = solve_topological_sort
 run_benchmark_stub = run_benchmark
 
 
+def build_manual_topo_task(
+    edges: Union[str, Sequence[tuple[VertexRef, VertexRef, float]], Sequence[tuple[VertexRef, VertexRef]]],
+    *,
+    vertex_labels: Optional[Sequence[str]] = None,
+    num_vertices: Optional[int] = None,
+    run_kahn: bool = True,
+    run_dfs: bool = True,
+) -> TopoSortTask:
+    """Создаёт и валидирует TopoSortTask из ручного списка рёбер или текста."""
+    if isinstance(edges, str):
+        parsed: Sequence[tuple[VertexRef, VertexRef, float]] = parse_edge_list_lines(
+            edges, default_weight=1.0, weighted=False
+        )
+    else:
+        parsed = [
+            (e[0], e[1], float(e[2]) if len(e) == 3 else 1.0)  # type: ignore[misc]
+            for e in edges
+        ]
+    graph = build_graph_from_edge_tuples(
+        parsed,
+        directed=True,
+        weighted=False,
+        vertex_labels=vertex_labels,
+        num_vertices=num_vertices,
+    )
+    task: TopoSortTask = {"graph": graph, "run_kahn": run_kahn, "run_dfs": run_dfs}
+    errors = validate_topo_sort_task(task)
+    if graph["num_vertices"] == 0:
+        errors.append("Граф должен содержать хотя бы одну вершину.")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return task
+
+
+def load_topo_task_from_json(
+    source: Union[str, Path],
+    *,
+    from_file: bool = True,
+    run_kahn: bool = True,
+    run_dfs: bool = True,
+) -> TopoSortTask:
+    """Загружает и валидирует TopoSortTask из JSON-файла или JSON-строки."""
+    if from_file:
+        graph, _ = load_graph_from_json_file(source, default_directed=True, default_weighted=False)
+    else:
+        graph, _ = parse_graph_json(str(source), default_directed=True, default_weighted=False)
+    task: TopoSortTask = {"graph": graph, "run_kahn": run_kahn, "run_dfs": run_dfs}
+    errors = validate_topo_sort_task(task)
+    if graph["num_vertices"] == 0:
+        errors.append("Граф должен содержать хотя бы одну вершину.")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return task
+
+
+def load_topo_task_from_csv(
+    source: Union[str, Path],
+    *,
+    from_file: bool = True,
+    run_kahn: bool = True,
+    run_dfs: bool = True,
+) -> TopoSortTask:
+    """Загружает и валидирует TopoSortTask из CSV-файла или CSV-строки."""
+    if from_file:
+        graph, _ = load_graph_from_csv_file(source, default_directed=True, default_weighted=False)
+    else:
+        graph, _ = parse_graph_csv(str(source), default_directed=True, default_weighted=False)
+    task: TopoSortTask = {"graph": graph, "run_kahn": run_kahn, "run_dfs": run_dfs}
+    errors = validate_topo_sort_task(task)
+    if graph["num_vertices"] == 0:
+        errors.append("Граф должен содержать хотя бы одну вершину.")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return task
+
+
 def format_report() -> str:
     """Формирует полный отчёт по Заданию 1 (Теория, Практика, Эксперимент, Применение)."""
     task = get_sample_task()
@@ -660,6 +747,19 @@ class Task1Panel(QFrame):
         preset_row.addWidget(self._run_btn)
         layout.addLayout(preset_row)
 
+        io_row = QHBoxLayout()
+        io_row.setSpacing(5)
+        self._manual_btn = QPushButton("✎ Вручную", body)
+        self._manual_btn.clicked.connect(self._on_manual_input)
+        self._json_btn = QPushButton("📂 JSON", body)
+        self._json_btn.clicked.connect(lambda: self._on_load_file("json"))
+        self._csv_btn = QPushButton("📂 CSV", body)
+        self._csv_btn.clicked.connect(lambda: self._on_load_file("csv"))
+        io_row.addWidget(self._manual_btn)
+        io_row.addWidget(self._json_btn)
+        io_row.addWidget(self._csv_btn)
+        layout.addLayout(io_row)
+
         # 3. Сравнение результатов
         c_title = QLabel("СРАВНЕНИЕ КАН И DFS (ПВГ)", body)
         c_title.setObjectName("SectionTitle")
@@ -722,8 +822,39 @@ class Task1Panel(QFrame):
 
     def _on_run_compare(self) -> None:
         self._scene.rerun_current_graph()
-        status = self._scene.step_to_end()
-        self._scene.statusChanged.emit(status)
+
+    def _validate_dialog_graph(self, graph: GraphData, _params: dict[str, Any]) -> list[str]:
+        task: TopoSortTask = {"graph": graph, "run_kahn": True, "run_dfs": True}
+        errors = validate_topo_sort_task(task)
+        if graph["num_vertices"] == 0:
+            errors.append("Граф должен содержать хотя бы одну вершину.")
+        return errors
+
+    def _on_manual_input(self) -> None:
+        dlg = ManualGraphDialog(
+            "Ручной ввод графа (Задание 1 · Топологическая сортировка)",
+            self._scene.current_graph,
+            directed_fixed=True,
+            weighted_fixed=False,
+            extra_mode="none",
+            validator=self._validate_dialog_graph,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.result_graph is not None:
+            self._scene.load_graph(dlg.result_graph)
+
+    def _on_load_file(self, kind: str) -> None:
+        loaded = load_graph_via_file_dialog(
+            self,
+            "json" if kind == "json" else "csv",
+            default_directed=True,
+            default_weighted=False,
+            validator=self._validate_dialog_graph,
+        )
+        if loaded is None:
+            return
+        graph, _params = loaded
+        self._scene.load_graph(graph)
 
     def refresh_results(self) -> None:
         graph = self._scene.current_graph
@@ -731,10 +862,11 @@ class Task1Panel(QFrame):
         meta = self._scene.last_dfs_meta
         n = graph["num_vertices"]
         e = len(graph["edges"])
+        labels = graph.get("vertex_labels") or [str(i) for i in range(n)]
 
         if res["is_dag"]:
-            k_str = ", ".join(map(str, res["kahn_order"] or []))
-            d_str = ", ".join(map(str, res["dfs_order"] or []))
+            k_str = ", ".join(labels[v] for v in (res["kahn_order"] or []))
+            d_str = ", ".join(labels[v] for v in (res["dfs_order"] or []))
             diff_txt = "различаются (оба корректны)" if res["orders_differ"] else "совпадают (оба корректны)"
             k_ms = f"{res['kahn_time_ms']:.4f}" if res["kahn_time_ms"] is not None else "—"
             d_ms = f"{res['dfs_time_ms']:.4f}" if res["dfs_time_ms"] is not None else "—"
@@ -761,7 +893,7 @@ class Task1Panel(QFrame):
         for row in range(n):
             ftr_txt = "—" if (row >= len(ftr) or ftr[row] < 0) else str(ftr[row])
             vals = (
-                str(row),
+                labels[row] if row < len(labels) else str(row),
                 str(num[row]) if row < len(num) else "—",
                 ftr_txt,
                 str(tn[row]) if row < len(tn) else "—",
