@@ -22,11 +22,11 @@ VALID_STRATEGIES: tuple[FlowStrategy, ...] = ("dfs", "bfs", "bad_dfs")
 class _ResidualArc:
     """Дуга остаточной сети (прямая или обратная)."""
 
-    to: int
-    rev: int
-    cap: float
-    init_cap: float
-    use_count: int = 0
+    to: int     #* куда ведет дуга
+    rev: int     #* индекс парной обратной дуги
+    cap: float     #* текущая остаточная пропускная способность
+    init_cap: float     #* исходная пропускная способность
+    use_count: int = 0     #* сколько раз проходили по дуге
 
 
 def _build_residual_network(
@@ -45,7 +45,7 @@ def _build_residual_network(
         fwd_idx = len(adj[u])
         rev_idx = len(adj[v])
         if u == v:
-            # Для петли обратная дуга тоже добавляется в adj[u], поэтому её индекс равен fwd_idx + 1.
+            #! Для петли обратная дуга тоже добавляется в adj[u], поэтому её индекс равен fwd_idx + 1.
             rev_idx += 1
 
         adj[u].append(_ResidualArc(to=v, rev=rev_idx, cap=capacity, init_cap=capacity))
@@ -118,8 +118,8 @@ def _ordered_arc_indices(
     """Возвращает порядок обхода исходящих дуг вершины для DFS."""
     indices = [idx for idx, arc in enumerate(arcs) if arc.cap > EPS]
     if strategy == "bad_dfs":
-        # Сначала пробуем реже использованные дуги с наименьшей остаточной пропускной способностью:
-        # это провоцирует чередование узких перекрёстных путей вместо насыщения прямых.
+        #* Сначала пробуем реже использованные дуги с наименьшей остаточной пропускной способностью:
+        #* это провоцирует чередование узких перекрёстных путей вместо насыщения прямых.
         indices.sort(key=lambda idx: (arcs[idx].use_count, arcs[idx].cap))
     return indices
 
@@ -162,7 +162,7 @@ def _find_path_dfs(
     return None
 
 
-def _find_reachable_from_source(adj: list[list[_ResidualArc]], source: int) -> set[int]:
+def _find_reachable_from_source(adj: list[list[_ResidualArc]], source: int) -> set[int]: #* для поиска минимального разреза
     """Находит множество вершин S, достижимых из истока в финальной остаточной сети."""
     visited: set[int] = {source}
     queue: deque[int] = deque([source])

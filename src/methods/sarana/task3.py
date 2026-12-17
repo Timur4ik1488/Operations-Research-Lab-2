@@ -5,14 +5,16 @@ from __future__ import annotations
 from collections import deque
 import heapq
 import math
+from pathlib import Path
 import random
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence, Union
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QFrame,
     QGraphicsItem,
     QGridLayout,
@@ -29,8 +31,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.graph_io import (
+    VertexRef,
+    build_graph_from_edge_tuples,
+    load_graph_from_csv_file,
+    load_graph_from_json_file,
+    parse_edge_list_lines,
+    parse_graph_csv,
+    parse_graph_json,
+)
 from src.core.problem import (
     BenchmarkPoint,
+    DijkstraImpl,
     DijkstraResult,
     DijkstraTask,
     Edge,
@@ -38,6 +50,7 @@ from src.core.problem import (
     GraphData,
 )
 from src.core.validation import validate_dijkstra_task
+from src.ui.graph_input_dialog import ManualGraphDialog, load_graph_via_file_dialog
 from src.ui.scene_base import EdgeState, NodeShape, SpaceEdgeItem, SpaceScene, VertexState
 
 AUTHOR = "Сарана"
@@ -504,6 +517,122 @@ run_stub = solve_dijkstra
 run_benchmark_stub = run_benchmark
 
 
+def _resolve_dijkstra_vertex(ref: VertexRef, labels: list[str], name: str) -> int:
+    if isinstance(ref, str):
+        if ref in labels:
+            return labels.index(ref)
+        if ref.isdigit() and 0 <= int(ref) < len(labels):
+            return int(ref)
+        raise ValueError(f"Вершина '{ref}' для параметра '{name}' не найдена в графе.")
+    return int(ref)
+
+
+def build_manual_dijkstra_task(
+    edges: Union[str, Sequence[tuple[VertexRef, VertexRef, float]]],
+    *,
+    directed: bool = True,
+    vertex_labels: Optional[Sequence[str]] = None,
+    num_vertices: Optional[int] = None,
+    source: VertexRef = 0,
+    target: Optional[VertexRef] = None,
+    implementation: DijkstraImpl = "both",
+) -> DijkstraTask:
+    """Создаёт и валидирует DijkstraTask из ручного списка рёбер или текста."""
+    parsed = (
+        parse_edge_list_lines(edges, default_weight=1.0, weighted=True)
+        if isinstance(edges, str)
+        else edges
+    )
+    graph = build_graph_from_edge_tuples(
+        parsed,
+        directed=directed,
+        weighted=True,
+        vertex_labels=vertex_labels,
+        num_vertices=num_vertices,
+    )
+    n = graph["num_vertices"]
+    labels = list(graph.get("vertex_labels") or [str(i) for i in range(n)])
+    s_idx = _resolve_dijkstra_vertex(source, labels, "source")
+    t_idx: Optional[int]
+    if target is None:
+        t_idx = n - 1 if n > 1 else 0
+    else:
+        t_idx = _resolve_dijkstra_vertex(target, labels, "target")
+
+    task: DijkstraTask = {
+        "graph": graph,
+        "source": s_idx,
+        "target": t_idx,
+        "implementation": implementation,
+    }
+    errors = validate_dijkstra_task(task)
+    if n == 0:
+        errors.append("Граф должен содержать хотя бы одну вершину.")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return task
+
+
+def load_dijkstra_task_from_json(
+    source_input: Union[str, Path],
+    *,
+    from_file: bool = True,
+    implementation: DijkstraImpl = "both",
+) -> DijkstraTask:
+    """Загружает и валидирует DijkstraTask из JSON-файла или JSON-строки."""
+    if from_file:
+        graph, params = load_graph_from_json_file(source_input, default_directed=True, default_weighted=True)
+    else:
+        graph, params = parse_graph_json(str(source_input), default_directed=True, default_weighted=True)
+    n = graph["num_vertices"]
+    s_idx = int(params.get("source", params.get("start_vertex", 0)))
+    t_idx = params.get("target", params.get("sink", n - 1 if n > 1 else 0))
+    impl = params.get("implementation", implementation)
+    if impl not in ("heap", "naive", "both"):
+        impl = implementation
+
+    task: DijkstraTask = {
+        "graph": graph,
+        "source": s_idx,
+        "target": int(t_idx) if t_idx is not None else None,
+        "implementation": impl,
+    }
+    errors = validate_dijkstra_task(task)
+    if n == 0:
+        errors.append("Граф должен содержать хотя бы одну вершину.")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return task
+
+
+def load_dijkstra_task_from_csv(
+    source_input: Union[str, Path],
+    *,
+    from_file: bool = True,
+    implementation: DijkstraImpl = "both",
+) -> DijkstraTask:
+    """Загружает и валидирует DijkstraTask из CSV-файла или CSV-строки."""
+    if from_file:
+        graph, params = load_graph_from_csv_file(source_input, default_directed=True, default_weighted=True)
+    else:
+        graph, params = parse_graph_csv(str(source_input), default_directed=True, default_weighted=True)
+    n = graph["num_vertices"]
+    s_idx = int(params.get("source", params.get("start_vertex", 0)))
+    t_idx = params.get("target", params.get("sink", n - 1 if n > 1 else 0))
+    task: DijkstraTask = {
+        "graph": graph,
+        "source": s_idx,
+        "target": int(t_idx) if t_idx is not None else None,
+        "implementation": implementation,
+    }
+    errors = validate_dijkstra_task(task)
+    if n == 0:
+        errors.append("Граф должен содержать хотя бы одну вершину.")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return task
+
+
 # ==============================================================================
 # 3. КОСМИЧЕСКАЯ ВИЗУАЛИЗАЦИЯ И ПАНЕЛЬ ЗАДАНИЯ 3 (PYSIDE6)
 # ==============================================================================
@@ -718,6 +847,19 @@ class Task3Panel(QFrame):
         btn_row.addWidget(self._run_btn)
         layout.addLayout(btn_row)
 
+        io_row = QHBoxLayout()
+        io_row.setSpacing(5)
+        self._manual_btn = QPushButton("✎ Вручную", body)
+        self._manual_btn.clicked.connect(self._on_manual_input)
+        self._json_btn = QPushButton("📂 JSON", body)
+        self._json_btn.clicked.connect(lambda: self._on_load_file("json"))
+        self._csv_btn = QPushButton("📂 CSV", body)
+        self._csv_btn.clicked.connect(lambda: self._on_load_file("csv"))
+        io_row.addWidget(self._manual_btn)
+        io_row.addWidget(self._json_btn)
+        io_row.addWidget(self._csv_btn)
+        layout.addLayout(io_row)
+
         r_title = QLabel("РЕЗУЛЬТАТЫ ПРОГОНА", body)
         r_title.setObjectName("SectionTitle")
         layout.addWidget(r_title)
@@ -784,7 +926,58 @@ class Task3Panel(QFrame):
         self._scene.load_custom_graph(graph, source=0, target=v - 1)
         self._sync_vertex_combos()
 
+    def _validate_dialog_graph(self, graph: GraphData, params: dict[str, Any]) -> list[str]:
+        n = graph["num_vertices"]
+        s = int(params.get("source", 0))
+        t = params.get("target", n - 1 if n > 1 else 0)
+        task: DijkstraTask = {
+            "graph": graph,
+            "source": s,
+            "target": int(t) if t is not None else None,
+            "implementation": "both",
+        }
+        errors = validate_dijkstra_task(task)
+        if n == 0:
+            errors.append("Граф должен содержать хотя бы одну вершину.")
+        return errors
+
+    def _on_manual_input(self) -> None:
+        dlg = ManualGraphDialog(
+            "Ручной ввод графа (Задание 3 · Алгоритм Дейкстры)",
+            self._scene.current_graph,
+            directed_fixed=None,
+            weighted_fixed=True,
+            extra_mode="source_target",
+            initial_params={"source": self._scene.source, "target": self._scene.target},
+            validator=self._validate_dialog_graph,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.result_graph is not None:
+            n = dlg.result_graph["num_vertices"]
+            s = int(dlg.result_params.get("source", 0))
+            t = int(dlg.result_params.get("target", max(0, n - 1)))
+            self._scene.load_custom_graph(dlg.result_graph, source=s, target=t)
+            self._sync_vertex_combos()
+
+    def _on_load_file(self, kind: str) -> None:
+        loaded = load_graph_via_file_dialog(
+            self,
+            "json" if kind == "json" else "csv",
+            default_directed=True,
+            default_weighted=True,
+            validator=self._validate_dialog_graph,
+        )
+        if loaded is None:
+            return
+        graph, params = loaded
+        n = graph["num_vertices"]
+        s = int(params.get("source", params.get("start_vertex", 0)))
+        t = int(params.get("target", params.get("sink", max(0, n - 1))))
+        self._scene.load_custom_graph(graph, source=s, target=t)
+        self._sync_vertex_combos()
+
     def refresh_results(self) -> None:
+        self._sync_vertex_combos()
         res = self._scene.last_result
         labels = self._scene.vertex_labels()
         s = self._scene.source
@@ -874,15 +1067,21 @@ class Task3Scene(SpaceScene):
         self._rebuild_scene(positions)
 
     def load_custom_graph(self, graph: GraphData, *, source: int = 0, target: Optional[int] = None) -> None:
-        self.current_graph = graph
-        self.source = source
-        self.target = target
-        self._sublabels = None
         n = graph["num_vertices"]
+        self.current_graph = graph
+        self.source = max(0, min(n - 1, source)) if n > 0 else 0
+        if target is None:
+            self.target = max(0, n - 1) if n > 0 else None
+        else:
+            self.target = max(0, min(n - 1, target)) if n > 0 else None
+        self._sublabels = None
+        if n == 0:
+            self._rebuild_scene({})
+            return
         adj = build_adj_from_graph(graph)
         levels = [-1] * n
-        levels[source] = 0
-        q: deque[int] = deque([source])
+        levels[self.source] = 0
+        q: deque[int] = deque([self.source])
         while q:
             u = q.popleft()
             for v, _ in adj[u]:
